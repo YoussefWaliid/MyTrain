@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">قطاري</string>
+    <string name="widget_description">عرض أقرب 3 قطارات قادمة من محطتك المفضلة أو الأقرب إليك</string>
+    <string name="widget_title">قطاراتي القادمة</string>
+    <string name="widget_no_trains">لا توجد رحلات متبقية اليوم</string>
+    <string name="widget_tap_refresh">اضغط للتحديث</string>
+    <string name="channel_alarms_name">تنبيهات القطارات</string>
+    <string name="channel_alarms_desc">تنبيهات قبل موعد تحرك القطار بوقت محدد</string>
+    <string name="channel_tracking_name">تتبع الرحلة المباشر</string>
+    <string name="channel_tracking_desc">متابعة المحطة الحالية والمحطة القادمة أثناء الرحلة</string>
+    <string name="channel_arrival_name">تنبيه الوصول للمحطة</string>
+    <string name="channel_arrival_desc">تنبيه صوتي واهتزاز عند الاقتراب من محطة الوصول</string>
+</resources>

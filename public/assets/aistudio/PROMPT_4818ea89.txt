@@ -1,0 +1,49 @@
+ROLE
+You are a senior Android + UX engineer. I'm attaching the full source of an existing Arabic (RTL) PWA called "قطاري" (My Train): a train timetable guide for the 23 July – Shebin El-Qanater line in Egypt (Qalyubia). Files: index.html, style.css, app.js, data.js, sw.js, manifest.json (all provided as .txt; the real filename is in each file name / header in ALL_FILES.txt).
+
+GOAL
+Turn it into a polished, production-quality native-feeling Android app (Capacitor + the existing web code, or Kotlin/Jetpack Compose if you judge it better — choose one, explain why in 2 lines, then build). Keep ALL existing features working (station board, trip search start→end, favorites, dark/light theme, alarm/reminder with lead time, time filters, PWA install/update logic, offline support). Do not remove or break the current data in data.js (STATIONS already contain coords + geofenceRadiusM).
+
+1) LOCATION FEATURES (priority)
+- Request location permission with a clear Arabic rationale screen (foreground first; background only if needed for alerts).
+- "Nearest station" card on the home screen: detect the closest station using the coords in data.js (Haversine), show distance + walking time, with a one-tap "set as departure station".
+- Auto-select departure station on launch based on location (user can turn it off in settings).
+- Live trip tracking: when the user is on a train, show current/next station, ETA to destination, and progress along the line.
+- Arrival alert: notify (sound + vibration + notification) when the user is within N minutes/meters of the destination station, using the geofenceRadiusM values. Must work with screen off (foreground service / background location properly declared).
+- Map view (OpenStreetMap/Leaflet or Google Maps SDK) with all stations, the line drawn, user's position, and the next train marker (estimated from the timetable).
+- "Next train from my location" one-tap button.
+- Handle: permission denied, GPS off, poor accuracy, offline — with friendly Arabic messages and a manual fallback.
+
+2) NEW FEATURES
+- Home-screen widget: next 3 trains from the favorite/nearest station.
+- Push/local notifications for favorite trains (X minutes before departure), reliable with Doze mode (exact alarms permission handled properly on Android 12+).
+- Delay/status report by users (optional, local-first; design it so a backend can be plugged in later).
+- Trip history + frequent trips shortcuts.
+- Share a trip (WhatsApp/text) with times and stations.
+- Search with fuzzy matching on Arabic station names (ignore tashkeel, أ/ا/إ, ة/ه, ى/ي).
+- Fare/duration estimate per trip if data allows; "express vs. slow" badges.
+- Settings page: language (AR/EN), theme (light/dark/auto), notification lead time, location options, text size.
+- Full offline mode; data updates through a versioned JSON so timetables can be updated without a new APK.
+- Accessibility: TalkBack labels, min 48dp touch targets, contrast AA.
+
+3) UI / UX REDESIGN
+- Modern Material 3 look, RTL-first, Arabic font (Cairo or Tajawal), rounded cards, soft shadows, consistent spacing scale, smooth micro-animations (list items, bottom sheets, theme switch).
+- Bottom navigation: Home (nearest station + next trains) · Search · Map · Favorites · Settings.
+- Clear train cards: departure/arrival times, countdown ("بعد 12 دقيقة"), duration, status badge, alarm + favorite buttons.
+- Skeleton loaders, empty states with illustrations, pull-to-refresh.
+- Adaptive app icon, splash screen, and edge-to-edge layout with proper insets.
+- Keep the current brand blue (#1e3a8a) as the primary color and build the palette around it (light + dark).
+
+4) CODE QUALITY
+- Refactor app.js (1000+ lines) into clean modules (state, ui, location, notifications, storage, utils); no global-variable soup.
+- Fix any bugs you find; list them briefly at the end.
+- Sanitize any dynamic HTML (avoid unsafe innerHTML with untrusted data).
+- Add comments (English) only where logic is non-obvious.
+
+DELIVERABLES
+1. Short architecture summary (max 10 lines) and the folder structure.
+2. Complete code for every file (no placeholders, no "rest unchanged"), ready to build.
+3. Exact steps to build the APK/AAB (commands + Android Studio steps), including AndroidManifest permissions (ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, ACCESS_BACKGROUND_LOCATION, POST_NOTIFICATIONS, SCHEDULE_EXACT_ALARM, FOREGROUND_SERVICE_LOCATION) with justification.
+4. A short list of future improvements.
+
+Work step by step: first confirm the plan in a brief outline, then generate the code file by file.

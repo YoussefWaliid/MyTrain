@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_blue">#FF1E3A8A</color>
+    <color name="brand_blue_light">#FF3B82F6</color>
+    <color name="brand_emerald">#FF059669</color>
+    <color name="icon_bg">#FF143177</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="widget_bg">#FFFFFFFF</color>
+    <color name="widget_card_bg">#FFF1F5F9</color>
+    <color name="widget_text_primary">#FF0F172A</color>
+    <color name="widget_text_secondary">#FF475569</color>
+</resources>

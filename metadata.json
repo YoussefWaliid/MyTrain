@@ -1,0 +1,6 @@
+{
+  "name": "قطاري",
+  "description": "دليل مواعيد قطارات خط 23 يوليو - شبين القناطر في القليوبية مع تتبع الموقع والتنبيهات الذكية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
