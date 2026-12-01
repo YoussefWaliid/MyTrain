@@ -21,11 +21,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Compute next release version (v1 -> v1.1 -> v1.2)
         id: version
@@ -64,7 +64,11 @@ jobs:
       - name: Restore debug keystore if missing
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null || base64 --decode debug.keystore.base64 > debug.keystore
+            base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null || base64 --decode debug.keystore.base64 > debug.keystore || true
+          fi
+          if [ ! -f debug.keystore ]; then
+            echo "Generating fresh debug.keystore..."
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Build APK
@@ -73,15 +77,19 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          JAVA_OPTS: "-Djava.awt.headless=true"
+          GRADLE_OPTS: "-Djava.awt.headless=true -Xmx4g"
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
             gradle :app:assembleRelease \
+              --no-daemon --stacktrace \
               -PappVersionCode=${{ steps.version.outputs.code }} \
               -PappVersionName=${{ steps.version.outputs.name }} \
               -PQITARI_GITHUB_REPO=${{ github.repository }}
           else
             gradle :app:assembleDebug \
+              --no-daemon --stacktrace \
               -PappVersionCode=${{ steps.version.outputs.code }} \
               -PappVersionName=${{ steps.version.outputs.name }} \
               -PQITARI_GITHUB_REPO=${{ github.repository }}
