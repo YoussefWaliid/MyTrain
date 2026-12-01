@@ -5,12 +5,14 @@ on:
     branches:
       - main
       - master
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   release:
+    name: Build & Publish APK
     runs-on: ubuntu-latest
 
     steps:
@@ -28,7 +30,7 @@ jobs:
       - name: Compute next release version (v1 -> v1.1 -> v1.2)
         id: version
         run: |
-          git fetch --tags --force
+          git fetch --tags --force || true
           LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1 || true)
           if [ -z "$LATEST_TAG" ]; then
             NEXT_NAME="1"
@@ -52,15 +54,17 @@ jobs:
           echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
           echo "name=${NEXT_NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${NEXT_CODE}" >> "$GITHUB_OUTPUT"
-          echo "Next release: ${NEXT_TAG} (versionCode=${NEXT_CODE}, versionName=${NEXT_NAME})"
+          echo "Computed release version: ${NEXT_TAG} (versionCode=${NEXT_CODE}, versionName=${NEXT_NAME})"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Restore debug keystore if missing
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null || base64 --decode debug.keystore.base64 > debug.keystore
           fi
 
       - name: Build APK
@@ -76,17 +80,31 @@ jobs:
               -PappVersionCode=${{ steps.version.outputs.code }} \
               -PappVersionName=${{ steps.version.outputs.name }} \
               -PQITARI_GITHUB_REPO=${{ github.repository }}
-            APK_SRC="app/build/outputs/apk/release/app-release.apk"
           else
             gradle :app:assembleDebug \
               -PappVersionCode=${{ steps.version.outputs.code }} \
               -PappVersionName=${{ steps.version.outputs.name }} \
               -PQITARI_GITHUB_REPO=${{ github.repository }}
-            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
           fi
+
+          APK_FOUND=$(find app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_FOUND" ]; then
+            echo "Error: No APK file generated!"
+            exit 1
+          fi
+
           OUT_APK="Qitari-${{ steps.version.outputs.tag }}.apk"
-          cp "$APK_SRC" "$OUT_APK"
+          cp "$APK_FOUND" "$OUT_APK"
           echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "Successfully prepared APK: $OUT_APK from $APK_FOUND"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build_apk.outputs.apk_name }}
+          path: ${{ steps.build_apk.outputs.apk_path }}
+          retention-days: 30
 
       - name: Create GitHub Release with APK
         uses: softprops/action-gh-release@v2
@@ -94,9 +112,16 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: "Qitari ${{ steps.version.outputs.tag }}"
           body: |
-            Automated build for **Qitari ${{ steps.version.outputs.tag }}** (`${{ github.sha }}`).
-            Download and open the attached APK on Android to update directly inside the app.
+            ## 🚂 قطاري - إصدار ${{ steps.version.outputs.tag }}
+
+            تم إنشاء وتجميع ملف الـ APK تلقائياً بواسطة GitHub Actions.
+
+            ### 📥 التحميل والتثبيت:
+            - قم بتحميل ملف الـ APK المرفق: **`${{ steps.build_apk.outputs.apk_name }}`**
+            - يمكنك أيضاً التحديث تلقائياً من داخل التطبيق عبر صفحة الإعدادات أو شريط التحديث الفوري.
           files: ${{ steps.build_apk.outputs.apk_path }}
+          draft: false
+          prerelease: false
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
