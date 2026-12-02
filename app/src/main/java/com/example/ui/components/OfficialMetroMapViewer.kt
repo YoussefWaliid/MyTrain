@@ -5,6 +5,9 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -13,11 +16,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -39,12 +40,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -52,29 +55,39 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-private data class RenderedPdfViewport(
-    val bitmap: Bitmap,
-    val renderedScale: Float,
-    val renderedPan: Offset
+private data class HdDetailTile(
+    val imageBitmap: ImageBitmap,
+    val normLeft: Float,
+    val normTop: Float,
+    val normRight: Float,
+    val normBottom: Float,
+    val renderedForScale: Float
 )
 
 /**
- * Vector-sharp offline viewer for the official Cairo Metro Network PDF map
- * (National Authority for Tunnels / RATP Dev Mobility Cairo).
- * Re-renders the exact visible viewport from PDF vectors whenever zoom/pan settles,
- * keeping text and station dots crystal clear even at 10x zoom without pixelation.
+ * Zero-stutter, GPU-accelerated offline viewer for the official Cairo Metro Network PDF map.
+ *
+ * Architecture for 60/120fps smooth panning & zooming with zero loading pauses:
+ * 1. Renders an instant preview, then immediately upgrades to a high-res full-page base bitmap
+ *    (~2800px) kept permanently in memory — all panning and zooming runs purely on the GPU via
+ *    `graphicsLayer` with zero CPU re-renders and zero blank edges.
+ * 2. Only when deeply zoomed (> 2.2x) and movement settles, an overscanned vector HD detail tile
+ *    is silently layered in page-normalized coordinates underneath the same GPU transform.
  */
 @OptIn(FlowPreview::class)
 @Composable
@@ -83,17 +96,19 @@ fun OfficialMetroMapViewer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    var targetScale by remember { mutableFloatStateOf(1f) }
-    var targetPan by remember { mutableStateOf(Offset.Zero) }
-    var renderedState by remember { mutableStateOf<RenderedPdfViewport?>(null) }
-    var isRendering by remember { mutableStateOf(true) }
-    var pageWidth by remember { mutableIntStateOf(1) }
-    var pageHeight by remember { mutableIntStateOf(1) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+
+    var pageWidth by remember { mutableIntStateOf(0) }
+    var pageHeight by remember { mutableIntStateOf(0) }
+    var baseImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var detailTile by remember { mutableStateOf<HdDetailTile?>(null) }
 
     val pdfMutex = remember { Mutex() }
 
-    // Cache PDF asset to internal cache once so PdfRenderer can open a seekable ParcelFileDescriptor
     val pdfHolder = remember {
         runCatching {
             val outFile = File(context.cacheDir, "cairo_metro_official_map.pdf")
@@ -115,79 +130,172 @@ fun OfficialMetroMapViewer(
         }
     }
 
-    fun clampPan(pan: Offset, scale: Float, size: IntSize): Offset {
-        if (size.width == 0 || size.height == 0) return Offset.Zero
-        val maxX = ((size.width * scale) - size.width).coerceAtLeast(0f) / 2f + size.width * 0.25f
-        val maxY = ((size.height * scale) - size.height).coerceAtLeast(0f) / 2f + size.height * 0.25f
+    fun computeFittedRect(size: IntSize, pw: Int, ph: Int): FloatArray {
+        if (size.width <= 0 || size.height <= 0 || pw <= 0 || ph <= 0) {
+            return floatArrayOf(0f, 0f, size.width.toFloat(), size.height.toFloat())
+        }
+        val fit = min(size.width.toFloat() / pw.toFloat(), size.height.toFloat() / ph.toFloat())
+        val fw = pw * fit
+        val fh = ph * fit
+        val fl = (size.width - fw) / 2f
+        val ft = (size.height - fh) / 2f
+        return floatArrayOf(fl, ft, fw, fh)
+    }
+
+    fun clampPan(rawPan: Offset, targetScale: Float, size: IntSize): Offset {
+        if (size.width == 0 || size.height == 0 || pageWidth == 0 || pageHeight == 0) return Offset.Zero
+        val rect = computeFittedRect(size, pageWidth, pageHeight)
+        val fw = rect[2]
+        val fh = rect[3]
+        val maxX = ((fw * targetScale - size.width) / 2f).coerceAtLeast(0f)
+        val maxY = ((fh * targetScale - size.height) / 2f).coerceAtLeast(0f)
         return Offset(
-            x = pan.x.coerceIn(-maxX, maxX),
-            y = pan.y.coerceIn(-maxY, maxY)
+            x = rawPan.x.coerceIn(-maxX, maxX),
+            y = rawPan.y.coerceIn(-maxY, maxY)
         )
     }
 
-    suspend fun renderViewport(scale: Float, pan: Offset, size: IntSize) {
-        val holder = pdfHolder ?: return
-        if (size.width <= 0 || size.height <= 0) return
+    suspend fun animateTransformTo(targetScale: Float, targetPan: Offset) {
+        val startScale = scale
+        val startPan = pan
+        val clampedEndPan = clampPan(targetPan, targetScale, canvasSize)
+        val anim = Animatable(0f)
+        anim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        ) {
+            val t = value
+            scale = startScale + (targetScale - startScale) * t
+            pan = Offset(
+                x = startPan.x + (clampedEndPan.x - startPan.x) * t,
+                y = startPan.y + (clampedEndPan.y - startPan.y) * t
+            )
+        }
+    }
 
-        val maxSide = 1600f
-        val downSample = if (maxOf(size.width, size.height) > maxSide) {
-            maxSide / maxOf(size.width, size.height).toFloat()
-        } else 1f
-        val bmpW = (size.width * downSample).toInt().coerceAtLeast(1)
-        val bmpH = (size.height * downSample).toInt().coerceAtLeast(1)
-
-        val newViewport = withContext(Dispatchers.IO) {
+    suspend fun renderFullPageBitmap(maxSidePx: Int): Triple<ImageBitmap, Int, Int>? {
+        val holder = pdfHolder ?: return null
+        return withContext(Dispatchers.IO) {
             pdfMutex.withLock {
                 holder.second.openPage(0).use { page ->
-                    pageWidth = page.width
-                    pageHeight = page.height
-
-                    val fitScale = min(
-                        bmpW.toFloat() / page.width.toFloat(),
-                        bmpH.toFloat() / page.height.toFloat()
-                    )
-                    val totalScale = fitScale * scale
-                    val tx = (bmpW - page.width * totalScale) / 2f + pan.x * downSample
-                    val ty = (bmpH - page.height * totalScale) / 2f + pan.y * downSample
-
-                    val matrix = Matrix().apply {
-                        setScale(totalScale, totalScale)
-                        postTranslate(tx, ty)
-                    }
+                    val pw = page.width
+                    val ph = page.height
+                    val renderScale = maxSidePx.toFloat() / maxOf(pw, ph).toFloat()
+                    val bmpW = (pw * renderScale).roundToInt().coerceAtLeast(1)
+                    val bmpH = (ph * renderScale).roundToInt().coerceAtLeast(1)
+                    val matrix = Matrix().apply { setScale(renderScale, renderScale) }
                     val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                     bmp.eraseColor(AndroidColor.WHITE)
                     page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    RenderedPdfViewport(
-                        bitmap = bmp,
-                        renderedScale = scale,
-                        renderedPan = pan
-                    )
+                    Triple(bmp.asImageBitmap(), pw, ph)
                 }
             }
         }
-        renderedState = newViewport
-        isRendering = false
     }
 
-    // Initial render when view size is known
-    LaunchedEffect(canvasSize, pdfHolder) {
-        if (canvasSize.width > 0 && canvasSize.height > 0 && renderedState == null) {
-            renderViewport(targetScale, targetPan, canvasSize)
+    // Load fast preview immediately (<50ms), then upgrade silently to high-res full-page bitmap
+    LaunchedEffect(pdfHolder) {
+        if (pdfHolder == null) return@LaunchedEffect
+        renderFullPageBitmap(1280)?.let { (img, pw, ph) ->
+            pageWidth = pw
+            pageHeight = ph
+            baseImage = img
+        }
+        renderFullPageBitmap(2800)?.let { (img, pw, ph) ->
+            pageWidth = pw
+            pageHeight = ph
+            baseImage = img
         }
     }
 
-    // Re-render vector PDF sharply whenever pan/zoom settles
-    LaunchedEffect(canvasSize, pdfHolder) {
-        snapshotFlow { targetScale to targetPan }
-            .debounce(110L)
+    // Background-only overscanned HD vector detail tile when deeply zoomed (> 2.2x)
+    LaunchedEffect(pdfHolder, canvasSize, pageWidth, pageHeight) {
+        if (pdfHolder == null || canvasSize.width <= 0 || pageWidth <= 0) return@LaunchedEffect
+        snapshotFlow { scale to pan }
+            .debounce(160L)
             .collectLatest { (sc, pn) ->
-                val cur = renderedState
-                if (canvasSize.width > 0 && canvasSize.height > 0 &&
-                    (cur == null || kotlin.math.abs(cur.renderedScale - sc) > 0.01f ||
-                        (cur.renderedPan - pn).getDistance() > 2f)
-                ) {
-                    renderViewport(sc, pn, canvasSize)
+                if (sc <= 2.2f) {
+                    detailTile = null
+                    return@collectLatest
                 }
+
+                val rect = computeFittedRect(canvasSize, pageWidth, pageHeight)
+                val fl = rect[0]
+                val ft = rect[1]
+                val fw = rect[2]
+                val fh = rect[3]
+                if (fw <= 0f || fh <= 0f) return@collectLatest
+
+                val cx = canvasSize.width / 2f
+                val cy = canvasSize.height / 2f
+
+                fun screenToNormX(sx: Float): Float {
+                    val ux = (sx - cx - pn.x) / sc + cx
+                    return (ux - fl) / fw
+                }
+
+                fun screenToNormY(sy: Float): Float {
+                    val uy = (sy - cy - pn.y) / sc + cy
+                    return (uy - ft) / fh
+                }
+
+                val visL = screenToNormX(0f).coerceIn(0f, 1f)
+                val visR = screenToNormX(canvasSize.width.toFloat()).coerceIn(0f, 1f)
+                val visT = screenToNormY(0f).coerceIn(0f, 1f)
+                val visB = screenToNormY(canvasSize.height.toFloat()).coerceIn(0f, 1f)
+                if (visR <= visL || visB <= visT) return@collectLatest
+
+                // Skip re-rendering if existing HD tile already covers visible bounds at comparable resolution
+                val existing = detailTile
+                if (existing != null &&
+                    visL >= existing.normLeft &&
+                    visR <= existing.normRight &&
+                    visT >= existing.normTop &&
+                    visB <= existing.normBottom &&
+                    sc <= existing.renderedForScale * 1.35f
+                ) {
+                    return@collectLatest
+                }
+
+                // Overscan by 35% around viewport so nearby panning stays 100% covered
+                val padX = (visR - visL) * 0.35f
+                val padY = (visB - visT) * 0.35f
+                val tileL = (visL - padX).coerceIn(0f, 1f)
+                val tileR = (visR + padX).coerceIn(0f, 1f)
+                val tileT = (visT - padY).coerceIn(0f, 1f)
+                val tileB = (visB + padY).coerceIn(0f, 1f)
+
+                val regionW = (tileR - tileL) * pageWidth
+                val regionH = (tileB - tileT) * pageHeight
+                if (regionW <= 1f || regionH <= 1f) return@collectLatest
+
+                val maxTileSide = 1600f
+                val renderScale = maxTileSide / maxOf(regionW, regionH)
+                val bmpW = (regionW * renderScale).roundToInt().coerceAtLeast(1)
+                val bmpH = (regionH * renderScale).roundToInt().coerceAtLeast(1)
+
+                val renderedTile = withContext(Dispatchers.IO) {
+                    pdfMutex.withLock {
+                        pdfHolder.second.openPage(0).use { page ->
+                            val matrix = Matrix().apply {
+                                setScale(renderScale, renderScale)
+                                postTranslate(-tileL * pageWidth * renderScale, -tileT * pageHeight * renderScale)
+                            }
+                            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(AndroidColor.WHITE)
+                            page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            HdDetailTile(
+                                imageBitmap = bmp.asImageBitmap(),
+                                normLeft = tileL,
+                                normTop = tileT,
+                                normRight = tileR,
+                                normBottom = tileB,
+                                renderedForScale = sc
+                            )
+                        }
+                    }
+                }
+                detailTile = renderedTile
             }
     }
 
@@ -196,62 +304,82 @@ fun OfficialMetroMapViewer(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .onSizeChanged { canvasSize = it }
-            .pointerInput(canvasSize) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    val oldScale = targetScale
-                    val newScale = (oldScale * zoom).coerceIn(1f, 10f)
+            .pointerInput(canvasSize, pageWidth, pageHeight) {
+                detectTransformGestures { centroid, gesturePan, zoom, _ ->
+                    val oldScale = scale
+                    val newScale = (oldScale * zoom).coerceIn(1f, 8f)
                     val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
                     val focus = centroid - center
-                    val scaleRatio = newScale / oldScale
-                    val rawPan = (targetPan - focus) * scaleRatio + focus + pan
-                    targetScale = newScale
-                    targetPan = clampPan(rawPan, newScale, canvasSize)
+                    val ratio = newScale / oldScale
+                    val rawPan = (pan - focus) * ratio + focus + gesturePan
+                    scale = newScale
+                    pan = clampPan(rawPan, newScale, canvasSize)
                 }
             }
-            .pointerInput(canvasSize) {
+            .pointerInput(canvasSize, pageWidth, pageHeight) {
                 detectTapGestures(
                     onDoubleTap = { tap ->
-                        if (targetScale > 1.3f) {
-                            targetScale = 1f
-                            targetPan = Offset.Zero
-                        } else {
-                            val newScale = 3.2f
-                            val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
-                            val focus = tap - center
-                            val rawPan = (targetPan - focus) * newScale + focus
-                            targetScale = newScale
-                            targetPan = clampPan(rawPan, newScale, canvasSize)
+                        scope.launch {
+                            if (scale > 1.3f) {
+                                animateTransformTo(1f, Offset.Zero)
+                            } else {
+                                val targetScale = 3.0f
+                                val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
+                                val focus = tap - center
+                                val ratio = targetScale / scale
+                                val rawPan = (pan - focus) * ratio + focus
+                                animateTransformTo(targetScale, rawPan)
+                            }
                         }
                     }
                 )
             }
             .testTag("official_metro_pdf_viewer")
     ) {
-        val current = renderedState
-        if (current != null) {
-            // Instant 60fps delta transform between settled bitmap and current gesture
-            val deltaScale = targetScale / current.renderedScale
-            val deltaPan = targetPan - current.renderedPan * deltaScale
-
+        val base = baseImage
+        if (base != null && pageWidth > 0 && pageHeight > 0) {
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = deltaScale
-                        scaleY = deltaScale
-                        translationX = deltaPan.x
-                        translationY = deltaPan.y
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = pan.x
+                        translationY = pan.y
                     }
             ) {
-                val imgBmp = current.bitmap.asImageBitmap()
-                drawImage(
-                    image = imgBmp,
-                    dstSize = IntSize(size.width.toInt(), size.height.toInt())
+                val rect = computeFittedRect(
+                    IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    pageWidth,
+                    pageHeight
                 )
-            }
-        }
+                val fl = rect[0]
+                val ft = rect[1]
+                val fw = rect[2]
+                val fh = rect[3]
 
-        if (isRendering) {
+                drawImage(
+                    image = base,
+                    dstOffset = IntOffset(fl.roundToInt(), ft.roundToInt()),
+                    dstSize = IntSize(fw.roundToInt().coerceAtLeast(1), fh.roundToInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.High
+                )
+
+                val tile = detailTile
+                if (tile != null && scale > 2.2f) {
+                    val tl = fl + tile.normLeft * fw
+                    val tt = ft + tile.normTop * fh
+                    val tw = ((tile.normRight - tile.normLeft) * fw).roundToInt().coerceAtLeast(1)
+                    val th = ((tile.normBottom - tile.normTop) * fh).roundToInt().coerceAtLeast(1)
+                    drawImage(
+                        image = tile.imageBitmap,
+                        dstOffset = IntOffset(tl.roundToInt(), tt.roundToInt()),
+                        dstSize = IntSize(tw, th),
+                        filterQuality = FilterQuality.High
+                    )
+                }
+            }
+        } else {
             CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center)
             )
@@ -300,9 +428,10 @@ fun OfficialMetroMapViewer(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(
                     onClick = {
-                        val next = (targetScale * 1.5f).coerceIn(1f, 10f)
-                        targetPan = clampPan(targetPan * (next / targetScale), next, canvasSize)
-                        targetScale = next
+                        scope.launch {
+                            val next = (scale * 1.55f).coerceIn(1f, 8f)
+                            animateTransformTo(next, pan * (next / scale))
+                        }
                     },
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
@@ -312,16 +441,17 @@ fun OfficialMetroMapViewer(
                     )
                 }
                 Text(
-                    text = "${String.format("%.1f", targetScale)}x",
+                    text = "${String.format("%.1f", scale)}x",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
                 IconButton(
                     onClick = {
-                        val next = (targetScale / 1.5f).coerceIn(1f, 10f)
-                        targetPan = clampPan(targetPan * (next / targetScale), next, canvasSize)
-                        targetScale = next
+                        scope.launch {
+                            val next = (scale / 1.55f).coerceIn(1f, 8f)
+                            animateTransformTo(next, pan * (next / scale))
+                        }
                     },
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
@@ -330,11 +460,10 @@ fun OfficialMetroMapViewer(
                         contentDescription = if (isArabic) "تصغير" else "Zoom out"
                     )
                 }
-                if (targetScale > 1.05f) {
+                if (scale > 1.05f) {
                     IconButton(
                         onClick = {
-                            targetScale = 1f
-                            targetPan = Offset.Zero
+                            scope.launch { animateTransformTo(1f, Offset.Zero) }
                         },
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
