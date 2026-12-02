@@ -5,10 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,13 +20,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,10 +64,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -71,6 +79,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.repository.AppUpdateUiState
 import com.example.model.AppLanguage
+import com.example.model.LocationUiState
 import com.example.model.TripSearchResult
 import com.example.notifications.TrainAlarmScheduler
 import com.example.ui.components.AlarmLeadTimeDialog
@@ -112,7 +121,10 @@ fun QitariApp(viewModel: MainViewModel) {
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
     val nearestStation by viewModel.nearestStation.collectAsStateWithLifecycle()
     val criteria by viewModel.searchCriteria.collectAsStateWithLifecycle()
+    val unifiedStations by viewModel.unifiedStations.collectAsStateWithLifecycle()
+    val isMultimodalRoute by viewModel.isMultimodalRoute.collectAsStateWithLifecycle()
     val searchResultsPair by viewModel.searchResults.collectAsStateWithLifecycle()
+    val multimodalJourneys by viewModel.multimodalJourneys.collectAsStateWithLifecycle()
     val filteredStations by viewModel.filteredStations.collectAsStateWithLifecycle()
     val stationBoard by viewModel.selectedStationBoard.collectAsStateWithLifecycle()
     val homeNextTrains by viewModel.homeNextTrains.collectAsStateWithLifecycle()
@@ -127,6 +139,7 @@ fun QitariApp(viewModel: MainViewModel) {
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val nowMinutes by viewModel.nowMinutes.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+    val requestedMapTab by viewModel.requestedMapTab.collectAsStateWithLifecycle()
 
     val isArabic = prefs.language == AppLanguage.AR
     val context = LocalContext.current
@@ -208,11 +221,27 @@ fun QitariApp(viewModel: MainViewModel) {
     }
 
     fun requestForegroundLocationFlow() {
-        if (viewModel.hasForegroundLocationPermission()) {
-            viewModel.refreshLocation()
-        } else {
-            showForegroundRationale = true
+        when {
+            !viewModel.hasForegroundLocationPermission() -> showForegroundRationale = true
+            !viewModel.hasFineLocationPermission() -> {
+                // Prompt for Precise location upgrade or open App Settings if needed
+                fgLocationLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+            else -> viewModel.refreshLocation()
         }
+    }
+
+    fun openAppLocationPermissionSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        )
+        context.startActivity(intent)
     }
 
     fun startTrackingWithPermissions(trip: TripSearchResult) {
@@ -294,6 +323,60 @@ fun QitariApp(viewModel: MainViewModel) {
                                 }
                             },
                             actions = {
+                                val locPillText = when {
+                                    nearestStation != null -> nearestStation!!.station.localizedName(isArabic)
+                                    locationState is LocationUiState.Loading -> if (isArabic) "تحديد..." else "Locating..."
+                                    else -> if (isArabic) "تحديد موقعي" else "Locate"
+                                }
+                                Surface(
+                                    color = if (nearestStation != null) {
+                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            if (locationState is LocationUiState.Available &&
+                                                (locationState as LocationUiState.Available).isApproximateOnly
+                                            ) {
+                                                openAppLocationPermissionSettings()
+                                            } else {
+                                                requestForegroundLocationFlow()
+                                            }
+                                        }
+                                        .testTag("topbar_location_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (locationState is LocationUiState.Loading && nearestStation == null) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (nearestStation != null) Icons.Filled.LocationOn else Icons.Filled.MyLocation,
+                                                contentDescription = if (isArabic) "تحديث الموقع" else "Refresh location",
+                                                tint = if (nearestStation != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = locPillText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = if (nearestStation != null) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
                                 if (appUpdateState is AppUpdateUiState.Available) {
                                     IconButton(
                                         onClick = { navigateToTab(QitariTab.SETTINGS) },
@@ -393,15 +476,20 @@ fun QitariApp(viewModel: MainViewModel) {
                                 SearchScreen(
                                     isArabic = isArabic,
                                     stations = timetable.stations,
+                                    unifiedStations = unifiedStations,
                                     filteredStations = filteredStations,
                                     criteria = criteria,
+                                    isMultimodalRoute = isMultimodalRoute,
                                     searchResults = searchResultsPair.first,
+                                    multimodalJourneys = multimodalJourneys,
                                     showPastFallbackBanner = searchResultsPair.second,
                                     stationBoardItems = stationBoard,
                                     frequentTrips = frequentTrips,
                                     activeAlarms = activeAlarms,
                                     isFavoriteRoute = isFav,
                                     trackedTrainId = liveTrip?.trip?.trainId,
+                                    nowMinutes = nowMinutes,
+                                    nearestStation = nearestStation,
                                     onSelectStart = { viewModel.setStartStation(it) },
                                     onSelectEnd = { viewModel.setEndStation(it) },
                                     onSwapStations = { viewModel.swapStations() },
@@ -411,20 +499,28 @@ fun QitariApp(viewModel: MainViewModel) {
                                     onUpcomingOnlyChange = { viewModel.setUpcomingOnly(it) },
                                     onPeriodFilterChange = { viewModel.setPeriodFilter(it) },
                                     onSpeedFilterChange = { viewModel.setSpeedFilter(it) },
+                                    onCustomDepartureMinutesChange = { viewModel.setCustomDepartureMinutes(it) },
                                     onStationQueryChange = { viewModel.setStationSearchQuery(it) },
                                     onSelectStationBoard = { viewModel.selectStationBoard(it) },
                                     onApplyQuickRoute = { s, e -> viewModel.applyQuickRoute(s, e) },
                                     onOpenTimeline = { viewModel.openTimelineForTrip(it) },
                                     onOpenAlarmDialog = { alarmDialogTrip = it },
                                     onShareTrip = { ShareUtils.shareTrip(context, it, isArabic) },
+                                    onShareMultimodalJourney = { ShareUtils.shareMultimodalJourney(context, it, isArabic) },
                                     onOpenDelayDialog = { delayDialogTrip = it },
-                                    onTrackTrip = { startTrackingWithPermissions(it) }
+                                    onTrackTrip = { startTrackingWithPermissions(it) },
+                                    onOpenOfficialMetroMap = {
+                                        viewModel.requestOpenMetroMap()
+                                        navigateToTab(QitariTab.MAP)
+                                    }
                                 )
                             }
 
                             composable(QitariTab.HOME.route) {
+                                val railSafeStartId = criteria.startStationId.takeUnless { it.startsWith("m_") }
+                                    ?: "abu_zaabal_balad"
                                 val fallbackStation = timetable.stations.firstOrNull {
-                                    it.id == criteria.startStationId
+                                    it.id == railSafeStartId
                                 } ?: timetable.stations.firstOrNull()
 
                                 HomeScreen(
@@ -444,18 +540,19 @@ fun QitariApp(viewModel: MainViewModel) {
                                     onSetAsDeparture = { stId ->
                                         viewModel.setStartStation(stId)
                                         viewModel.showMessage(
-                                            if (isArabic) "تم تعيين محطة القيام" else "Departure station updated"
+                                            if (isArabic) "تم تعيين محطة القيام وتحديث الرحلات" else "Departure station set"
                                         )
+                                        navigateToTab(QitariTab.SEARCH)
                                     },
                                     onNextTrainFromMyLocation = {
-                                        val stId = nearestStation?.station?.id ?: criteria.startStationId
+                                        val stId = nearestStation?.station?.id ?: railSafeStartId
                                         viewModel.setStartStation(stId)
                                         navigateToTab(QitariTab.SEARCH)
                                     },
                                     onPickStationManually = { navigateToTab(QitariTab.SEARCH) },
                                     onStopLiveTrip = { viewModel.stopLiveTripTracking(context) },
                                     onSelectBoardTrain = { item ->
-                                        val stId = nearestStation?.station?.id ?: criteria.startStationId
+                                        val stId = nearestStation?.station?.id ?: railSafeStartId
                                         viewModel.applyQuickRoute(stId, item.destination.id)
                                         navigateToTab(QitariTab.SEARCH)
                                     }
@@ -469,6 +566,8 @@ fun QitariApp(viewModel: MainViewModel) {
                                     stations = timetable.stations,
                                     estimatedTrains = estimatedTrains,
                                     locationState = locationState,
+                                    requestedMapTab = requestedMapTab,
+                                    onConsumeRequestedMapTab = { viewModel.consumeRequestedMapTab() },
                                     onSetDeparture = { stId ->
                                         viewModel.setStartStation(stId)
                                         navigateToTab(QitariTab.SEARCH)

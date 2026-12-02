@@ -193,9 +193,22 @@ fun LocationStatusFallbackBanner(
             }
 
             is LocationUiState.Available -> {
-                if (locationState.isPoorAccuracy) {
+                if (locationState.isApproximateOnly) {
+                    FallbackActionCard(
+                        icon = Icons.Filled.WarningAmber,
+                        title = if (isArabic) "الموقع التقريبي مفعل فقط" else "Approximate location only",
+                        subtitle = if (isArabic)
+                            "فعّل \"الموقع الدقيق\" (Precise) من أذونات التطبيق لتحديد محطتك بدقة دون انحراف لمحطات مجاورة."
+                        else
+                            "Enable Precise location in app permissions so your exact station is detected accurately.",
+                        primaryBtn = if (isArabic) "تفعيل الدقة" else "Enable Precise",
+                        onPrimary = onRequestPermission,
+                        secondaryBtn = if (isArabic) "اختيار يدوياً" else "Pick Manually",
+                        onSecondary = onPickManually
+                    )
+                } else if (locationState.isPoorAccuracy) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -211,9 +224,9 @@ fun LocationStatusFallbackBanner(
                             )
                             Text(
                                 text = if (isArabic)
-                                    "دقة إشارة GPS ضعيفة حالياً (±${locationState.accuracyMeters.toInt()} م). تحقق من المحطة المختارة يدوياً."
+                                    "إشارة GPS ضعيفة الآن (±${locationState.accuracyMeters.toInt()} م). جرّب التحديث في مكان مفتوح أو اختر المحطة يدوياً."
                                 else
-                                    "Low GPS accuracy (±${locationState.accuracyMeters.toInt()}m). Verify station manually.",
+                                    "Weak GPS signal (±${locationState.accuracyMeters.toInt()}m). Refresh outdoors or select manually.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )

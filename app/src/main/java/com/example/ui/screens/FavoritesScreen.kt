@@ -37,9 +37,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.FavoriteRouteEntity
 import com.example.data.local.ScheduledAlarmEntity
 import com.example.data.local.TripHistoryEntity
+import com.example.data.metro.CairoMetroNetwork
 import com.example.model.Station
 import com.example.ui.components.IllustratedEmptyState
 import com.example.utils.TimeUtils
+
+private fun resolveAnyStationName(id: String, railStations: List<Station>, isArabic: Boolean): String {
+    return railStations.firstOrNull { it.id == id }?.localizedName(isArabic)
+        ?: CairoMetroNetwork.stationsMap[id]?.localizedName(isArabic)
+        ?: id
+}
 
 @Composable
 fun FavoritesScreen(
@@ -83,8 +90,8 @@ fun FavoritesScreen(
             }
         } else {
             items(favorites, key = { "fav_${it.startStationId}_${it.endStationId}" }) { fav ->
-                val startName = stations.firstOrNull { it.id == fav.startStationId }?.localizedName(isArabic) ?: fav.startStationId
-                val endName = stations.firstOrNull { it.id == fav.endStationId }?.localizedName(isArabic) ?: fav.endStationId
+                val startName = resolveAnyStationName(fav.startStationId, stations, isArabic)
+                val endName = resolveAnyStationName(fav.endStationId, stations, isArabic)
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -189,8 +196,8 @@ fun FavoritesScreen(
                 )
             }
             items(frequentTrips, key = { "freq_${it.id}" }) { item ->
-                val sName = stations.firstOrNull { it.id == item.startStationId }?.localizedName(isArabic) ?: item.startStationId
-                val eName = stations.firstOrNull { it.id == item.endStationId }?.localizedName(isArabic) ?: item.endStationId
+                val sName = resolveAnyStationName(item.startStationId, stations, isArabic)
+                val eName = resolveAnyStationName(item.endStationId, stations, isArabic)
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -242,8 +249,8 @@ fun FavoritesScreen(
                 }
             }
             items(recentHistory, key = { "hist_${it.id}" }) { item ->
-                val sName = stations.firstOrNull { it.id == item.startStationId }?.localizedName(isArabic) ?: item.startStationId
-                val eName = stations.firstOrNull { it.id == item.endStationId }?.localizedName(isArabic) ?: item.endStationId
+                val sName = resolveAnyStationName(item.startStationId, stations, isArabic)
+                val eName = resolveAnyStationName(item.endStationId, stations, isArabic)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

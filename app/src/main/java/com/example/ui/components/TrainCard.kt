@@ -62,6 +62,7 @@ fun TrainCard(
     isArabic: Boolean,
     hasActiveAlarm: Boolean,
     isTracked: Boolean,
+    isNextUpcoming: Boolean = false,
     onCardClick: () -> Unit,
     onAlarmClick: () -> Unit,
     onShareClick: () -> Unit,
@@ -82,13 +83,14 @@ fun TrainCard(
     val borderColor by animateColorAsState(
         targetValue = when {
             isTracked -> MaterialTheme.colorScheme.secondary
-            trip.isLiveNow -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-            else -> MaterialTheme.colorScheme.outline
+            trip.isLiveNow -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+            isNextUpcoming -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
         },
         label = "card_border"
     )
 
-    val cardAlpha = if (trip.isPastToday && !trip.isLiveNow) 0.65f else 1f
+    val cardAlpha = if (trip.isPastToday && !trip.isLiveNow) 0.62f else 1f
     val isImminent = !trip.isPastToday && !trip.isLiveNow && trip.minutesUntilDeparture in 0..5
 
     val a11ySummary = if (isArabic) {
@@ -106,22 +108,28 @@ fun TrainCard(
             .semantics { contentDescription = a11ySummary }
             .testTag("train_card_${trip.trainId}"),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            width = if (isTracked) 1.5.dp else 1.dp,
-            color = if (isTracked) borderColor else borderColor.copy(alpha = 0.7f)
+        colors = CardDefaults.cardColors(
+            containerColor = if (isNextUpcoming && !trip.isLiveNow) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isTracked) 2.dp else 0.dp)
+        border = BorderStroke(
+            width = if (isTracked || isNextUpcoming) 1.5.dp else 1.dp,
+            color = borderColor
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isTracked || isNextUpcoming) 1.dp else 0.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Top badges row: Train number + Express/Local + Live indicator + Delay badge
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            // Top badges row: Train number + speed + delay + live/countdown pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
@@ -132,40 +140,33 @@ fun TrainCard(
                             text = if (isArabic) "قطار ${trip.trainId}" else "Train ${trip.trainId}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
 
                     val isExpress = trip.serviceSpeed == TrainServiceSpeed.EXPRESS
-                    Surface(
-                        color = if (isExpress) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    if (isExpress) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(8.dp)
                         ) {
-                            if (isExpress) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.Bolt,
                                     contentDescription = null,
                                     modifier = Modifier.size(13.dp),
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
+                                Text(
+                                    text = if (isArabic) "سريع" else "Express",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             }
-                            Text(
-                                text = when {
-                                    isArabic && isExpress -> "سريع"
-                                    isArabic -> "عادي"
-                                    isExpress -> "Express"
-                                    else -> "Local"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isExpress) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
 
@@ -175,7 +176,7 @@ fun TrainCard(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (isArabic) "تأخير ~${trip.activeDelayMinutes} د" else "+${trip.activeDelayMinutes}m delay",
+                                text = if (isArabic) "تأخير ~${trip.activeDelayMinutes} د" else "+${trip.activeDelayMinutes}m",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -186,215 +187,232 @@ fun TrainCard(
 
                 if (trip.isLiveNow) {
                     LivePulsingBadge(isArabic = isArabic)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Route time visual block
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-                        Text(
-                            text = depFormatted,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = trip.startStation.localizedName(isArabic),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                } else {
+                    Surface(
+                        color = when {
+                            isImminent -> MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                            trip.isPastToday -> MaterialTheme.colorScheme.surfaceVariant
+                            else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        },
+                        shape = RoundedCornerShape(20.dp)
                     ) {
-                        Text(
-                            text = durationFormatted,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = when {
+                                    isImminent -> MaterialTheme.colorScheme.error
+                                    trip.isPastToday -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                }
                             )
-                            Box(
-                                modifier = Modifier
-                                    .width(42.dp)
-                                    .height(2.dp)
-                                    .background(MaterialTheme.colorScheme.outline)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(MaterialTheme.colorScheme.secondary, CircleShape)
+                            Text(
+                                text = countdownText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    isImminent -> MaterialTheme.colorScheme.error
+                                    trip.isPastToday -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                }
                             )
                         }
                     }
-
-                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = arrFormatted,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = trip.endStation.localizedName(isArabic),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Fare + Stops + Countdown
+            // Clean open-air Departure -> Duration -> Arrival row (no heavy nested card)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = depFormatted,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = trip.startStation.localizedName(isArabic),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = if (isArabic) "${trip.fareEgp} ج.م" else "${trip.fareEgp} EGP",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    Text(
+                        text = durationFormatted,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(44.dp)
+                                .height(2.dp)
+                                .background(MaterialTheme.colorScheme.outline)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(MaterialTheme.colorScheme.secondary, CircleShape)
                         )
                     }
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = if (isArabic) "${trip.stopCount} محطات" else "${trip.stopCount} stops",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (isArabic) "${trip.stopCount} محطات • ${trip.fareEgp} ج.م" else "${trip.stopCount} stops • ${trip.fareEgp} EGP",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Schedule,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = when {
-                            trip.isLiveNow -> MaterialTheme.colorScheme.secondary
-                            isImminent -> MaterialTheme.colorScheme.error
-                            trip.isPastToday -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.tertiary
-                        }
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = arrFormatted,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = countdownText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = when {
-                            trip.isLiveNow -> MaterialTheme.colorScheme.secondary
-                            isImminent -> MaterialTheme.colorScheme.error
-                            trip.isPastToday -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.tertiary
-                        }
+                        text = trip.endStation.localizedName(isArabic),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Action bar with >=48dp touch targets
+            // Clear labeled action pills + compact secondary icons (>=48dp touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!trip.isPastToday || trip.isLiveNow) {
-                    IconButton(
-                        onClick = onTrackTripClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("track_btn_${trip.trainId}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MyLocation,
-                            contentDescription = if (isArabic) "تتبع رحلتي على هذا القطار" else "Track this train",
-                            tint = if (isTracked) MaterialTheme.colorScheme.secondary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!trip.isPastToday) {
+                        ActionPillButton(
+                            icon = if (hasActiveAlarm) Icons.Filled.AlarmOn else Icons.Outlined.Alarm,
+                            label = if (hasActiveAlarm) {
+                                if (isArabic) "منبه مفعّل" else "Alarm On"
+                            } else {
+                                if (isArabic) "منبه" else "Alarm"
+                            },
+                            active = hasActiveAlarm,
+                            activeColor = MaterialTheme.colorScheme.primary,
+                            onClick = onAlarmClick,
+                            modifier = Modifier.testTag("alarm_btn_${trip.trainId}")
                         )
                     }
-                } else {
-                    Spacer(modifier = Modifier.size(48.dp))
-                }
 
-                if (!trip.isPastToday) {
-                    IconButton(
-                        onClick = onAlarmClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("alarm_btn_${trip.trainId}")
-                    ) {
-                        Icon(
-                            imageVector = if (hasActiveAlarm) Icons.Filled.AlarmOn else Icons.Outlined.Alarm,
-                            contentDescription = if (isArabic) "ضبط منبه القطار" else "Set train alarm",
-                            tint = if (hasActiveAlarm) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                    if (!trip.isPastToday || trip.isLiveNow) {
+                        ActionPillButton(
+                            icon = Icons.Filled.MyLocation,
+                            label = if (isTracked) {
+                                if (isArabic) "قيد التتبع" else "Tracking"
+                            } else {
+                                if (isArabic) "تتبع" else "Track"
+                            },
+                            active = isTracked,
+                            activeColor = MaterialTheme.colorScheme.secondary,
+                            onClick = onTrackTripClick,
+                            modifier = Modifier.testTag("track_btn_${trip.trainId}")
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = onReportDelayClick,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("delay_btn_${trip.trainId}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ReportProblem,
-                        contentDescription = if (isArabic) "الإبلاغ عن حالة القطار" else "Report train delay",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onReportDelayClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("delay_btn_${trip.trainId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ReportProblem,
+                            contentDescription = if (isArabic) "الإبلاغ عن حالة القطار" else "Report train delay",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                IconButton(
-                    onClick = onShareClick,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("share_btn_${trip.trainId}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Share,
-                        contentDescription = if (isArabic) "مشاركة الرحلة" else "Share trip",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    IconButton(
+                        onClick = onShareClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("share_btn_${trip.trainId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = if (isArabic) "مشاركة الرحلة" else "Share trip",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ActionPillButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) activeColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                color = if (active) activeColor else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

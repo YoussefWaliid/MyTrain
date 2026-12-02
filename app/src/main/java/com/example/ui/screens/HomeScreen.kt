@@ -321,11 +321,17 @@ private fun NearestStationHeroCard(
                     }
                 }
 
-                if (nearest == null && locationState is LocationUiState.Loading) {
+                if (locationState is LocationUiState.Loading) {
                     Text(
-                        text = if (isArabic) "جاري تحديد أقرب محطة عبر GPS..." else "Detecting nearest station...",
+                        text = if (isArabic) "جاري تحديث موقعك عبر GPS..." else "Updating GPS fix...",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.85f)
+                    )
+                } else if (locationState is LocationUiState.Available && locationState.isApproximateOnly) {
+                    Text(
+                        text = if (isArabic) "تنبيه: الموقع التقريبي مفعل فقط — فعّل الموقع الدقيق لأفضل نتيجة" else "Approximate location only — enable Precise for best accuracy",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.9f)
                     )
                 }
 
@@ -521,7 +527,7 @@ private fun HomeStationTrainCard(
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))

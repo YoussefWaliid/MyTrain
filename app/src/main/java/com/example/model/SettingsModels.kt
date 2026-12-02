@@ -37,7 +37,8 @@ sealed interface LocationUiState {
         val lat: Double,
         val lng: Double,
         val accuracyMeters: Float,
-        val isPoorAccuracy: Boolean
+        val isPoorAccuracy: Boolean,
+        val isApproximateOnly: Boolean = false
     ) : LocationUiState
     data object PermissionDenied : LocationUiState
     data object GpsDisabled : LocationUiState

@@ -45,16 +45,27 @@ class TimetableRepository(private val context: Context) {
     val timetable: StateFlow<TimetableBundle> = _timetable.asStateFlow()
 
     private fun loadInitialTimetable(): TimetableBundle {
-        if (overrideFile.exists()) {
-            runCatching {
-                val raw = overrideFile.readText(Charsets.UTF_8)
-                parseAndSanitize(raw)
-            }.getOrNull()?.let { return it }
-        }
         val bundledJson = context.assets.open("timetable_v1.json").bufferedReader(Charsets.UTF_8).use {
             it.readText()
         }
-        return parseAndSanitize(bundledJson)
+        val bundled = parseAndSanitize(bundledJson)
+
+        if (overrideFile.exists()) {
+            val overrideBundle = runCatching {
+                val raw = overrideFile.readText(Charsets.UTF_8)
+                parseAndSanitize(raw)
+            }.getOrNull()
+
+            if (overrideBundle != null &&
+                AppUpdateRepository.compareVersions(overrideBundle.version, bundled.version) >= 0
+            ) {
+                return overrideBundle
+            } else {
+                // Bundled timetable is newer (e.g. fixed station coordinates) — clear stale override
+                runCatching { overrideFile.delete() }
+            }
+        }
+        return bundled
     }
 
     /**

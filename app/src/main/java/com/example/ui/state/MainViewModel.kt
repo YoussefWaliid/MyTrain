@@ -9,6 +9,8 @@ import com.example.data.local.DelayReportEntity
 import com.example.data.local.FavoriteRouteEntity
 import com.example.data.local.ScheduledAlarmEntity
 import com.example.data.local.TripHistoryEntity
+import com.example.data.metro.CairoMetroNetwork
+import com.example.data.metro.MultimodalRoutePlanner
 import com.example.data.repository.AppUpdateInfo
 import com.example.data.repository.AppUpdateUiState
 import com.example.location.ActiveServiceTripSnapshot
@@ -19,6 +21,7 @@ import com.example.model.DelayStatusTag
 import com.example.model.EstimatedTrainPosition
 import com.example.model.LiveTripState
 import com.example.model.LocationUiState
+import com.example.model.MultimodalJourneyOption
 import com.example.model.NearestStationResult
 import com.example.model.SpeedFilter
 import com.example.model.Station
@@ -27,7 +30,9 @@ import com.example.model.TextSizeScale
 import com.example.model.TimePeriodFilter
 import com.example.model.TimetableBundle
 import com.example.model.TrainServiceSpeed
+import com.example.model.TransitNodeCategory
 import com.example.model.TripSearchResult
+import com.example.model.UnifiedStationOption
 import com.example.model.UserPreferences
 import com.example.notifications.TrainAlarmScheduler
 import com.example.utils.ArabicTextUtils
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -52,7 +58,8 @@ data class SearchCriteriaState(
     val speedFilter: SpeedFilter = SpeedFilter.ALL,
     val stationSearchQuery: String = "",
     val selectedStationBoardId: String = "shebeen_qanater",
-    val isRefreshing: Boolean = false
+    val isRefreshing: Boolean = false,
+    val customDepartureMinutes: Int? = null
 )
 
 data class TimetableUpdateUiState(
@@ -115,7 +122,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage
 
-    private var autoSelectedOnLaunchDone = false
+    private val _requestedMapTab = MutableStateFlow<Int?>(null)
+    val requestedMapTab: StateFlow<Int?> = _requestedMapTab
+
+    private var userManuallySelectedStart = false
+    private var autoSelectedWithReliableFix = false
+
+    val unifiedStations: StateFlow<List<UnifiedStationOption>> = timetable.map { bundle ->
+        val railOptions = bundle.stations.map { st ->
+            UnifiedStationOption(
+                id = st.id,
+                nameAr = st.name,
+                nameEn = st.nameEn,
+                category = TransitNodeCategory.RAIL_STATION,
+                subtitleAr = st.localizedType(true),
+                subtitleEn = st.localizedType(false)
+            )
+        }
+        val metroOptions = CairoMetroNetwork.allStations.map { m ->
+            UnifiedStationOption(
+                id = m.id,
+                nameAr = m.nameAr,
+                nameEn = m.nameEn,
+                category = TransitNodeCategory.METRO_STATION,
+                metroLines = m.lines,
+                subtitleAr = m.transferNoteAr ?: m.lines.joinToString(" • ") { it.shortNameAr },
+                subtitleEn = m.transferNoteEn ?: m.lines.joinToString(" • ") { it.shortNameEn }
+            )
+        }
+        railOptions + metroOptions
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val isMultimodalRoute: StateFlow<Boolean> = searchCriteria.map { criteria ->
+        criteria.startStationId.startsWith("m_") || criteria.endStationId.startsWith("m_")
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val nearestStation: StateFlow<NearestStationResult?> = combine(
         locationState,
@@ -128,19 +168,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val multimodalJourneys: StateFlow<List<MultimodalJourneyOption>> = combine(
+        timetable,
+        searchCriteria,
+        recentDelayReports,
+        nowMinutes
+    ) { _, criteria, delays, now ->
+        if (!criteria.startStationId.startsWith("m_") && !criteria.endStationId.startsWith("m_")) {
+            emptyList()
+        } else {
+            val effectiveNow = criteria.customDepartureMinutes ?: now
+            val effectiveUpcoming = if (criteria.customDepartureMinutes != null) true else criteria.upcomingOnly
+            MultimodalRoutePlanner.planJourney(
+                originId = criteria.startStationId,
+                destinationId = criteria.endStationId,
+                timetableRepo = timetableRepo,
+                delayReports = delays,
+                nowMinutes = effectiveNow,
+                upcomingOnly = effectiveUpcoming
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val searchResults: StateFlow<Pair<List<TripSearchResult>, Boolean>> = combine(
         timetable,
         searchCriteria,
         recentDelayReports,
         nowMinutes
     ) { _, criteria, delays, now ->
+        if (criteria.startStationId.startsWith("m_") || criteria.endStationId.startsWith("m_")) {
+            return@combine emptyList<TripSearchResult>() to false
+        }
+        val effectiveNow = criteria.customDepartureMinutes ?: now
+        val effectiveUpcoming = if (criteria.customDepartureMinutes != null) true else criteria.upcomingOnly
         var fallbackShown = false
         var trips = timetableRepo.searchTrips(
             startStationId = criteria.startStationId,
             endStationId = criteria.endStationId,
-            upcomingOnly = criteria.upcomingOnly,
+            upcomingOnly = effectiveUpcoming,
             delayReports = delays,
-            nowMinutes = now
+            nowMinutes = effectiveNow
         )
         if (trips.isEmpty() && criteria.upcomingOnly) {
             val allDay = timetableRepo.searchTrips(
@@ -205,8 +272,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchCriteria,
         recentDelayReports,
         nowMinutes
-    ) { bundle, nearest, criteria, delays, now ->
-        val homeStationId = nearest?.station?.id ?: criteria.startStationId
+    ) { _, nearest, criteria, delays, now ->
+        val homeStationId = nearest?.station?.id
+            ?: criteria.startStationId.takeUnless { it.startsWith("m_") }
+            ?: "abu_zaabal_balad"
         val board = timetableRepo.getStationBoard(homeStationId, delays, now)
         val upcoming = board.filter { !it.isPastToday }
         if (upcoming.isNotEmpty()) upcoming.take(6) else board.take(4)
@@ -322,16 +391,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeNearestForAutoSelect() {
         viewModelScope.launch {
-            combine(nearestStation, preferences) { nearest, prefs ->
-                nearest to prefs
-            }.collect { (nearest, prefs) ->
+            combine(nearestStation, locationState, preferences) { nearest, loc, prefs ->
+                Triple(nearest, loc, prefs)
+            }.collect { (nearest, loc, prefs) ->
                 if (nearest != null) {
                     prefsRepo.setLastNearestStationId(nearest.station.id)
                     NextTrainsWidgetProvider.requestUpdateAll(app)
 
-                    if (!autoSelectedOnLaunchDone && prefs.autoSelectNearestOnLaunch) {
-                        autoSelectedOnLaunchDone = true
-                        setStartStation(nearest.station.id, userInitiated = false)
+                    val locAvail = loc as? LocationUiState.Available
+                    val isReliable = locAvail != null && !locAvail.isPoorAccuracy && !locAvail.isApproximateOnly
+                    if (!userManuallySelectedStart && prefs.autoSelectNearestOnLaunch) {
+                        if (!autoSelectedWithReliableFix || isReliable) {
+                            if (isReliable) {
+                                autoSelectedWithReliableFix = true
+                            }
+                            setStartStation(nearest.station.id, userInitiated = false)
+                        }
                     }
                 }
             }
@@ -351,6 +426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun hasFineLocationPermission(): Boolean = locationTracker.hasFineLocationPermission()
     fun hasForegroundLocationPermission(): Boolean = locationTracker.hasForegroundLocationPermission()
     fun hasBackgroundLocationPermission(): Boolean = locationTracker.hasBackgroundLocationPermission()
 
@@ -371,10 +447,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setStartStation(stationId: String, userInitiated: Boolean = true) {
+        if (userInitiated) {
+            userManuallySelectedStart = true
+        }
         _searchCriteria.update { current ->
             val adjustedEnd = if (current.endStationId == stationId) {
-                val stations = timetable.value.stations
-                if (stationId == stations.lastOrNull()?.id) stations.first().id else stations.last().id
+                if (stationId.startsWith("m_")) {
+                    "abu_zaabal_balad"
+                } else {
+                    val stations = timetable.value.stations
+                    if (stationId == stations.lastOrNull()?.id) stations.first().id else stations.last().id
+                }
             } else {
                 current.endStationId
             }
@@ -396,6 +479,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun swapStations() {
+        userManuallySelectedStart = true
         _searchCriteria.update {
             it.copy(startStationId = it.endStationId, endStationId = it.startStationId)
         }
@@ -403,6 +487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyQuickRoute(startId: String, endId: String) {
+        userManuallySelectedStart = true
         _searchCriteria.update {
             it.copy(startStationId = startId, endStationId = endId)
         }
@@ -430,12 +515,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _searchCriteria.update { it.copy(speedFilter = speed) }
     }
 
+    fun setCustomDepartureMinutes(minutes: Int?) {
+        _searchCriteria.update { it.copy(customDepartureMinutes = minutes) }
+    }
+
     fun setStationSearchQuery(query: String) {
         _searchCriteria.update { it.copy(stationSearchQuery = query) }
     }
 
     fun selectStationBoard(stationId: String) {
         _searchCriteria.update { it.copy(selectedStationBoardId = stationId) }
+    }
+
+    fun requestOpenMetroMap() {
+        _requestedMapTab.value = 0
+    }
+
+    fun consumeRequestedMapTab() {
+        _requestedMapTab.value = null
     }
 
     fun openTimelineForTrip(trip: TripSearchResult) {
